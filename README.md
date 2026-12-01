@@ -1,143 +1,143 @@
 # mediadig
 
-Search your local images, memes, GIFs, videos, PDFs, and documents by visible text or by meaning, completely offline on Linux.
+Search local images, GIFs, videos, PDFs, and documents by visible text or by meaning. Everything runs offline on Linux with an NVIDIA GPU.
 
-## What it does
+```text
+$ uv run mediadig search "cat falling off table"
+  4.812  meaning   00:14  /home/user/Videos/clip.mp4
+  3.640  both          -  /home/user/Pictures/cat-desk.png  | why is the cat on the table again
+  2.915  meaning     p.3  /home/user/Documents/pet-notes.pdf
+```
 
-`mediadig` scans folders you pick so you can find files without remembering their filenames:
+- **Text and meaning search.** Search text inside images, video frames, scanned PDFs, DOCX, and TXT files, or describe a scene in plain words.
+- **Timestamps and page numbers.** Results include the matching timestamp in videos and GIFs and the matching page in PDFs.
+- **Type filters.** Add a word such as `vid`, `img`, `gif`, `pdf`, or `doc` at the start or end of a query to limit results to that file type.
+- **Automatic updates.** The background daemon watches your folders, indexes changes, and keeps the index in memory.
+- **Noctalia launcher plugin.** Search from the Noctalia launcher and open matched videos at the matching timestamp.
 
-- Search by text inside images, subtitles, scanned PDFs, and text documents.
-- Search by description to find a photo, GIF, or video clip from what it shows, such as `"cat falling off table"`.
-- Jump to the matching timestamp in a video or the matching page in a PDF.
-- Filter results by file type by putting a word like `vid`, `img`, `gif`, or `pdf` at the start or end of a query.
-- Keep the index updated automatically while a background daemon watches your folders.
-- Search from the terminal or directly from the Noctalia desktop launcher.
+## Requirements
 
-Everything runs locally on your NVIDIA GPU. Your files never leave your computer.
+| Requirement | Details |
+| --- | --- |
+| Operating system | Linux with `fcntl`, UNIX domain sockets, and `XDG_RUNTIME_DIR` |
+| GPU | NVIDIA GPU with CUDA; no CPU fallback |
+| Python | Python 3.12 or newer and `uv` |
+| System binaries | `ffmpeg`, `ffprobe`, and `llama-server` from llama.cpp with multimodal EmbeddingGemma 2 support |
+| Model weights | `embeddinggemma-2-Q8_0.gguf` and `mmproj-embeddinggemma-2-Q8_0.gguf` |
 
 ## Installation
 
-You need Linux, an NVIDIA GPU with CUDA, Python 3.12 or newer with `uv`, `ffmpeg`, `ffprobe`, and `llama-server` from llama.cpp with multimodal EmbeddingGemma 2 support.
+1. Clone the repository and install Python dependencies:
 
-Clone the repository and install Python dependencies with `uv`:
+   ```bash
+   git clone https://github.com/tzavo/mediadig.git
+   cd mediadig
+   uv sync
+   ```
 
-```bash
-git clone <repo-url>
-cd mediadig
-uv sync
-```
+   Install `ffmpeg`, `ffprobe`, and `llama-server` with your package manager or build them from source so they are on your `PATH`.
 
-Install `ffmpeg`, `ffprobe`, and `llama-server` through your system package manager or build them from source.
+2. Download both [EmbeddingGemma 2 GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) files into `~/.local/share/mediadig/models/`:
 
-Download the EmbeddingGemma 2 GGUF weights and place them in `~/.local/share/mediadig/models/`:
+   - [`embeddinggemma-2-Q8_0.gguf`](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/main/embeddinggemma-2-Q8_0.gguf)
+   - [`mmproj-embeddinggemma-2-Q8_0.gguf`](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/main/mmproj-embeddinggemma-2-Q8_0.gguf)
 
-- `embeddinggemma-2-Q8_0.gguf`
-- `mmproj-embeddinggemma-2-Q8_0.gguf`
+   RapidOCR downloads its OCR models into `~/.local/share/mediadig/ocr-models/` on the first index run.
 
-RapidOCR downloads its OCR models automatically into `~/.local/share/mediadig/ocr-models/` on the first index run.
+3. Create `~/.config/mediadig/config.toml` and list the folders to index:
 
-Configure the folders to index in `~/.config/mediadig/config.toml`:
+   ```toml
+   roots = ["~/Pictures", "~/Documents"]
+   ```
 
-```toml
-roots = ["~/Pictures", "~/Documents"]
-```
+4. Start a persistent text-only `llama-server` on the query socket to enable meaning search at query time:
 
-To enable meaning search at query time, run a persistent text-only `llama-server` on the query socket:
+   ```bash
+   mkdir -p "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mediadig-embed"
+   llama-server \
+     -m ~/.local/share/mediadig/models/embeddinggemma-2-Q8_0.gguf \
+     --embeddings \
+     --host "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mediadig-embed/embed.sock"
+   ```
 
-```bash
-mkdir -p "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mediadig-embed"
-llama-server \
-  -m ~/.local/share/mediadig/models/embeddinggemma-2-Q8_0.gguf \
-  --embeddings \
-  --host "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mediadig-embed/embed.sock"
-```
-
-If that server is not running, `mediadig` still searches captions and extracted text.
+   This step is optional. Without this server, `mediadig` still searches OCR text and document text.
 
 ## Usage
 
-Run a one-shot index pass:
-
-```bash
-uv run mediadig index
-uv run mediadig index --roots ~/Pictures --data-dir /tmp/md-test --limit 20
-```
-
-Run the background daemon to watch configured folders and serve searches:
+Start the background daemon. It indexes your configured folders on startup, watches them for changes, and answers search queries:
 
 ```bash
 uv run mediadig serve
 ```
 
-Query the daemon, or pass `--local` to read the SQLite index directly without a running daemon:
+In another terminal, search your files or check daemon status:
 
 ```bash
 uv run mediadig search "cat falling off table"
 uv run mediadig search "vid dog" -n 5 --min 1.5 --json
-uv run mediadig search "invoice" --local --data-dir /tmp/md-test
-```
-
-Putting a type word at the start or end of a multi-word query restricts results to that kind. Supported words include `img`, `photo`, `vid`, `gif`, `pdf`, `docx`, `txt`, `doc`, and Czech equivalents such as `fotky`, `obrazek`, `videa`, and `dokument`.
-
-Check daemon status:
-
-```bash
 uv run mediadig status
 ```
 
-## Noctalia plugin
-
-This repository also works as a Noctalia v5 plugin source through `catalog.toml` and `mediadig/` for plugin ID `tzavo/mediadig`. The plugin requires `curl`, `mpv`, `xdg-open`, and a running `mediadig serve` daemon.
-
-Add this repository as a Git plugin source and enable the plugin:
+To test on a small folder without touching your main index, run a one-shot index pass and query it directly with `--local`:
 
 ```bash
-noctalia msg plugins source add mediadig git <repo-url>
+uv run mediadig index --roots ~/Pictures --data-dir /tmp/md-test --limit 20
+uv run mediadig search "invoice" --local --data-dir /tmp/md-test
+```
+
+### Query filters
+
+Put a type word at the start or end of a multi-word query to limit results to that kind. Supported words include `img`, `photo`, `vid`, `gif`, `pdf`, `docx`, `txt`, and `doc`, plus Czech equivalents such as `fotky`, `obrazek`, `videa`, and `dokument`. Elsewhere in the query, these words match normal text.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `uv run mediadig serve` | Watch configured folders, run incremental indexing, and serve queries over a UNIX socket. Accepts `--roots` and `--data-dir`. |
+| `uv run mediadig index` | Run one indexing pass and exit. Accepts `--roots`, `--data-dir`, and `--limit N`. |
+| `uv run mediadig search <query>` | Query the running daemon, or read SQLite directly with `--local`. Accepts `-n`, `--min`, `--json`, and `--data-dir`. |
+| `uv run mediadig status` | Print indexed file counts, error counts, and daemon state as JSON. Accepts `--data-dir`. |
+
+Passing `--data-dir` to `serve`, `index`, `search`, or `status` isolates the SQLite index, thumbnail cache, and daemon socket path.
+
+## Noctalia plugin
+
+This repository is also a Noctalia v5 plugin source for plugin ID `tzavo/mediadig`. The plugin requires `curl`, `mpv`, `xdg-open`, and a running `mediadig serve` daemon.
+
+```bash
+noctalia msg plugins source add mediadig git https://github.com/tzavo/mediadig.git
 noctalia msg plugins enable tzavo/mediadig
 ```
 
-From a local checkout, you can register the checkout as a `path` source or copy `mediadig/` into your local Noctalia plugin directory:
+From a local checkout, register the folder with `noctalia msg plugins source add mediadig path /path/to/mediadig` or copy `mediadig/` into `~/.local/share/noctalia/plugins/mediadig`.
 
-```bash
-noctalia msg plugins source add mediadig path /path/to/mediadig
-# or
-cp -r mediadig ~/.local/share/noctalia/plugins/mediadig
-```
+Once enabled, type `/md <query>` in the launcher for up to 30 results, or type at least 3 characters in global launcher search for up to 6 matches. See [mediadig/README.md](mediadig/README.md) for plugin details.
 
-Once enabled, type `/md <query>` in the launcher for up to 30 results, or type at least 3 characters in global launcher search for up to 6 strong matches.
+## Supported files
 
-## Technical details
+| Type | Extensions | Behavior and limits |
+| --- | --- | --- |
+| Images | `.jpg`, `.jpeg`, `.jfif`, `.png`, `.webp` | Extracts OCR text and creates one visual embedding per image. |
+| Videos and GIFs | `.mp4`, `.webm`, `.mov`, `.mkv`, `.m4v`, `.gif` | Samples one frame every 2 seconds and drops duplicate frames. Skips files longer than 10 minutes. |
+| PDFs | `.pdf` | Extracts text on text pages. Renders scanned pages for OCR and visual embeddings. Stops after 500 pages. |
+| Documents | `.docx`, `.txt` | Splits text into 1800-character chunks with a 200-character overlap. Rejects `.txt` files larger than 5 MB. |
 
-### How it works
+## How it works
 
-`mediadig` indexes local folders into one SQLite database at `~/.local/share/mediadig/index.sqlite` and stores thumbnails in `~/.cache/mediadig/thumbs/`. Passing `--data-dir` to `serve`, `search`, or `status` isolates the database, thumbnail cache, and daemon socket path.
+`mediadig` uses two processes so VRAM stays free between index runs:
 
-For each file, the indexer extracts text and 768-dimensional EmbeddingGemma 2 vectors:
+- `mediadig index` starts a temporary multimodal `llama-server` with [EmbeddingGemma 2](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF), indexes new or changed files into `~/.local/share/mediadig/index.sqlite`, writes thumbnails to `~/.cache/mediadig/thumbs/`, and exits.
+- `mediadig serve` keeps the index in memory, watches your folders, starts `mediadig index` when files change, and answers HTTP requests over `$XDG_RUNTIME_DIR/mediadig/search.sock`.
 
-- Images get OCR text from RapidOCR PP-OCRv6 and one visual embedding.
-- `ffmpeg` samples videos and GIFs up to 10 minutes long every 2 seconds. The indexer drops duplicate frames using perceptual hashing and OCR text similarity, then embeds each kept frame.
-- PDFs up to 500 pages use extracted text chunks on text pages and rendered page images with OCR on scanned pages.
-- The indexer splits DOCX and TXT files up to 5 MB into 1800-character chunks with a 200-character overlap.
+Search combines cosine similarity over those embeddings with RapidFuzz word matching. If `$XDG_RUNTIME_DIR/mediadig-embed/embed.sock` is unreachable, search falls back to word matching.
 
-Search combines cosine similarity over embeddings, z-scored separately for visual and text segments, with fuzzy word coverage from RapidFuzz.
+OCR uses RapidOCR PP-OCRv6 multilingual models. Text normalization strips diacritics, and stopwords and type filters include English and Czech.
 
-Two processes keep VRAM free between indexing runs:
-
-- `mediadig index` runs as a one-shot batch, spawns a temporary multimodal `llama-server`, indexes new or changed files, and exits.
-- `mediadig serve` watches configured roots, triggers incremental index runs when files change, keeps the index in memory, and answers queries over a UNIX socket at `$XDG_RUNTIME_DIR/mediadig/search.sock`.
-
-Semantic queries use the separate text-only `llama-server` on `$XDG_RUNTIME_DIR/mediadig-embed/embed.sock`. If that socket is unreachable, search falls back to word matching.
-
-The daemon exposes two JSON endpoints over its UNIX socket:
+The daemon exposes two JSON endpoints on its UNIX socket:
 
 - `GET /search?q=<query>&n=<1..50>&min=<float>`
 - `GET /status`
 
-### Compatibility and limits
+## License
 
-- Linux only. The code uses `fcntl`, `AF_UNIX` sockets, and `XDG_RUNTIME_DIR` with a fallback to `/run/user/<uid>`.
-- NVIDIA GPU with CUDA required. OCR uses `onnxruntime-gpu[cuda,cudnn]==1.32.0` with CUDA 13 wheels and aborts if `CUDAExecutionProvider` is not active. Indexing runs `llama-server` with `-ngl 99`. There is no CPU fallback.
-- Python 3.12 or newer, managed with `uv`.
-- External binaries required on `PATH`: `llama-server` from llama.cpp with multimodal EmbeddingGemma 2 support, `ffmpeg`, and `ffprobe`.
-- Supported extensions: `.jpg`, `.jpeg`, `.jfif`, `.png`, `.webp`, `.gif`, `.mp4`, `.webm`, `.mov`, `.mkv`, `.m4v`, `.pdf`, `.docx`, `.txt`.
-- Normalization strips diacritics, and OCR loads the PP-OCRv6 multilingual models via `lang_type="cs"`. Stopwords and kind-filter words include English and Czech.
+This project is licensed under the MIT License.
