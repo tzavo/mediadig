@@ -12,6 +12,7 @@ from mediadig.sizing import fit_down
 
 MAX_SIDE = 1600
 MIN_SCORE = 0.5
+REC_BATCH_NUM = 16
 
 
 class OcrInitError(RuntimeError):
@@ -38,12 +39,16 @@ class Ocr:
             self.models_dir.mkdir(parents=True, exist_ok=True)
             engine = RapidOCR(params={
                 "Global.use_cls": False, "Global.model_root_dir": str(self.models_dir),
-                "Global.log_level": "error",
+                "Global.log_level": "error", "Global.text_score": MIN_SCORE,
                 "Det.engine_type": EngineType.ONNXRUNTIME, "Det.ocr_version": OCRVersion.PPOCRV6,
                 "Det.lang_type": _Lang.CS, "Det.model_type": ModelType.MEDIUM,
                 "Rec.engine_type": EngineType.ONNXRUNTIME, "Rec.ocr_version": OCRVersion.PPOCRV6,
                 "Rec.lang_type": _Lang.CS, "Rec.model_type": ModelType.MEDIUM,
-                "EngineConfig.onnxruntime.use_cuda": True, "EngineConfig.onnxruntime.cuda_ep_cfg.device_id": 0,
+                "Rec.rec_batch_num": REC_BATCH_NUM,
+                "EngineConfig.onnxruntime.use_cuda": True,
+                "EngineConfig.onnxruntime.cuda_ep_cfg.device_id": 0,
+                "EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "HEURISTIC",
+                "EngineConfig.onnxruntime.cuda_ep_cfg.arena_extend_strategy": "kSameAsRequested",
             })
             # RapidOCR only logs a warning when CUDA is missing; insist on it here.
             for model in (engine._load_det_model(), engine._load_rec_model()):

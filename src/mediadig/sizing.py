@@ -34,8 +34,19 @@ def fit_down(img: Image.Image, max_size: tuple[int, int], resample: Image.Resamp
     return img.resize((x, y), resample, reducing_gap=2.0)
 
 
-def prepare_png(img: Image.Image, budget: int) -> bytes:
+def _sized(img: Image.Image, budget: int) -> Image.Image:
     size = target_size(img.width, img.height, budget)
+    return img if img.size == size else img.resize(size, Image.Resampling.BICUBIC)
+
+
+def prepare_png(img: Image.Image, budget: int) -> bytes:
     buf = io.BytesIO()
-    img.resize(size, Image.Resampling.BICUBIC).save(buf, format="PNG", compress_level=1)
+    _sized(img, budget).save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()
+
+
+def prepare_bmp(img: Image.Image, budget: int) -> bytes:
+    """Lossless uncompressed BMP for fast local UNIX-socket transfer to llama-server."""
+    buf = io.BytesIO()
+    _sized(img, budget).save(buf, format="BMP")
     return buf.getvalue()

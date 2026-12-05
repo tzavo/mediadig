@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import sqlite3
 from pathlib import Path
 
@@ -93,3 +94,14 @@ def test_app_reload_preserves_state_on_transient_operational_error(tmp_path: Pat
         assert len(app.state.files) == 2
     finally:
         app.close()
+
+
+def test_watch_debounce_exceeds_recent_ns_and_serve_lock(tmp_path: Path) -> None:
+    assert server.WATCH_DEBOUNCE_MS > indexer.RECENT_NS / 1_000_000
+
+    cfg = config.Config((tmp_path,), tmp_path / "data", tmp_path / "data" / "thumbs")
+    cfg.data_dir.mkdir(parents=True)
+    # Hold serve.lock -> second serve() must refuse cleanly without touching search_sock
+    with open(cfg.serve_lock, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert server.serve(cfg, []) == config.EXIT_FATAL

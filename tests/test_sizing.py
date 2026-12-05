@@ -44,3 +44,12 @@ def test_prepare_png_is_lossless_vs_default_compression() -> None:
 
     assert decoded.size == ref.size
     assert np.array_equal(np.asarray(decoded), np.asarray(ref))
+
+
+def test_prepare_bmp_matches_prepare_png_exact_pixels() -> None:
+    rng = np.random.default_rng(11)
+    im = Image.fromarray(rng.integers(0, 256, (600, 800, 3), dtype=np.uint8), mode="RGB")
+    bmp_raw = sizing.prepare_bmp(im, 140)
+    png_raw = sizing.prepare_png(im, 140)
+    assert bmp_raw[:2] == b"BM"
+    assert np.array_equal(np.asarray(Image.open(io.BytesIO(bmp_raw))), np.asarray(Image.open(io.BytesIO(png_raw))))

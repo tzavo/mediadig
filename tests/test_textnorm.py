@@ -29,8 +29,16 @@ def test_normalize_parity_ascii_and_unicode() -> None:
         assert textnorm.normalize(s) == _ref_normalize(s)
 
 
+def test_normalize_apostrophes() -> None:
+    assert textnorm.normalize("don't panic") == "dont panic"
+    assert textnorm.normalize("it\u2019s o'clock 'quoted'") == "its oclock quoted"
+    # NFC and NFD diacritics before an apostrophe must normalize identically
+    assert textnorm.normalize("č's") == textnorm.normalize("c\u030c's") == "cs"
+
+
 def test_parse_query_kind_words_and_stopwords() -> None:
-    q = textnorm.parse_query("vid funny cat on the table")
+    # Trailing type words restrict kinds
+    q = textnorm.parse_query("funny cat on the table vid")
     assert q.kinds == frozenset({"video"})
     assert q.text == "funny cat on the table"
     assert q.terms == ["funny", "cat", "table"]
@@ -39,10 +47,24 @@ def test_parse_query_kind_words_and_stopwords() -> None:
     assert q2.kinds == frozenset({"image"})
     assert q2.terms == ["kocka"]
 
-    # Kind word in the middle stays an ordinary term
-    q3 = textnorm.parse_query("when the video game loads")
-    assert q3.kinds == frozenset()
-    assert "video" in q3.terms
+    # Multiple trailing type words combine
+    q_multi = textnorm.parse_query("funny cat img vid")
+    assert q_multi.kinds == frozenset({"image", "video"})
+    assert q_multi.text == "funny cat"
+
+    # Leading or middle type nouns stay ordinary words ("video game meme", "doc brown")
+    for phrase in ("video game meme", "doc brown", "photo booth", "when the video game loads"):
+        q_ord = textnorm.parse_query(phrase)
+        assert q_ord.kinds == frozenset(), phrase
+
+    # Czech and English stopwords stripped (and stray 'de' removed)
+    assert "de" not in textnorm.STOPWORDS
+    q_cz = textnorm.parse_query("když už tam byl ten pes")
+    assert q_cz.terms == ["tam", "pes"]
+
+    # Contractions do not produce a stray single-letter "t" term
+    q_contr = textnorm.parse_query("don't panic")
+    assert q_contr.terms == ["panic"]
 
     # All-stopword query keeps original words
     q4 = textnorm.parse_query("to be or not to be")

@@ -36,6 +36,10 @@ def _migrate(con: sqlite3.Connection) -> None:
         con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
+READ_CACHE_KIB = 32000
+READ_MMAP_BYTES = 268_435_456  # 256 MiB
+
+
 def connect(path: Path, readonly: bool = False) -> sqlite3.Connection:
     """Autocommit connection; callers wrap writes in `transaction(con)`."""
     con = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
@@ -44,6 +48,8 @@ def connect(path: Path, readonly: bool = False) -> sqlite3.Connection:
         con.execute("PRAGMA busy_timeout=10000")
         if readonly:
             con.execute("PRAGMA query_only=1")
+            con.execute(f"PRAGMA cache_size=-{READ_CACHE_KIB}")
+            con.execute(f"PRAGMA mmap_size={READ_MMAP_BYTES}")
         else:
             con.execute("PRAGMA journal_mode=WAL")
             con.execute("PRAGMA synchronous=NORMAL")
@@ -53,6 +59,13 @@ def connect(path: Path, readonly: bool = False) -> sqlite3.Connection:
         con.close()
         raise
     return con
+
+
+def optimize(con: sqlite3.Connection, truncate_wal: bool = False) -> None:
+    """Run query planner stats optimization and checkpoint the WAL."""
+    con.execute("PRAGMA optimize")
+    mode = "TRUNCATE" if truncate_wal else "PASSIVE"
+    con.execute(f"PRAGMA wal_checkpoint({mode})")
 
 
 @contextmanager

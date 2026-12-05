@@ -20,6 +20,8 @@ if TYPE_CHECKING:
     import numpy as np
 
 TEXT_BATCH = 16
+IMAGE_BATCH_FRAME = 8
+IMAGE_BATCH_FULL = 3
 _POOL_MAX = 8
 _STALE_CONN_ERRORS = (http.client.RemoteDisconnected, http.client.BadStatusLine, BrokenPipeError, ConnectionResetError)
 
@@ -132,8 +134,7 @@ class EmbedClient:
         for conn in conns:
             conn.close()
 
-    def _embed(self, inputs: list) -> list[np.ndarray]:
-        body = json.dumps({"input": inputs}).encode()
+    def _embed_body(self, body: bytes, expected: int) -> list[np.ndarray]:
         try:
             status, data = self._post(body)
         except (OSError, http.client.HTTPException) as e:
@@ -145,9 +146,12 @@ class EmbedClient:
             vecs = [_check(d["embedding"]) for d in items]
         except (ValueError, KeyError, TypeError) as e:
             raise EmbedError(f"bad embedding response: {e}") from e
-        if len(vecs) != len(inputs):
+        if len(vecs) != expected:
             raise EmbedError("bad embedding")
         return vecs
+
+    def _embed(self, inputs: list) -> list[np.ndarray]:
+        return self._embed_body(json.dumps({"input": inputs}).encode(), len(inputs))
 
     def embed_texts(self, texts: list[str]) -> np.ndarray:
         import numpy as np
@@ -157,16 +161,36 @@ class EmbedClient:
             out.extend(self._embed(texts[i : i + TEXT_BATCH]))
         return np.stack(out) if out else np.zeros((0, config.EMBED_DIM), np.float32)
 
+    def embed_images(self, images: list[bytes], batch_size: int = 1) -> list[np.ndarray]:
+        """Embed BMP or PNG image payloads, assembling JSON bytes directly to skip str/json overhead."""
+        out: list[np.ndarray] = []
+        step = max(1, batch_size)
+        for i in range(0, len(images), step):
+            chunk = images[i : i + step]
+            parts: list[bytes] = [b'{"input":[']
+            for j, raw in enumerate(chunk):
+                if j:
+                    parts.append(b",")
+                mime = b"image/bmp" if raw[:2] == b"BM" else b"image/png"
+                parts.append(b'{"content":[{"type":"image_url","image_url":{"url":"data:')
+                parts.append(mime)
+                parts.append(b";base64,")
+                parts.append(base64.b64encode(raw))
+                parts.append(b'"}}]}')
+            parts.append(b"]}")
+            out.extend(self._embed_body(b"".join(parts), len(chunk)))
+        return out
+
     def embed_image_png(self, png: bytes) -> np.ndarray:
-        url = "data:image/png;base64," + base64.b64encode(png).decode()
-        return self._embed([{"content": [{"type": "image_url", "image_url": {"url": url}}]}])[0]
+        return self.embed_images([png], batch_size=1)[0]
 
 
 class IndexServer:
-    """Multimodal llama-server owned by one index run; stopped on exit to free the GPU."""
+    """llama-server owned by one index run; stopped on exit to free the GPU."""
 
-    def __init__(self, cfg: config.Config):
+    def __init__(self, cfg: config.Config, multimodal: bool = True):
         self.cfg = cfg
+        self.multimodal = multimodal
         self.sock = cfg.index_embed_sock(os.getpid())
         self.proc: subprocess.Popen | None = None
         self.client: EmbedClient | None = None
@@ -176,12 +200,17 @@ class IndexServer:
         self.sock.unlink(missing_ok=True)
         argv = [
             config.LLAMA_SERVER,
-            "-m", str(config.TEXT_MODEL), "--mmproj", str(config.MMPROJ_MODEL),
-            "--embeddings", "-ngl", "99", "-fa", "off", "-np", "1",
+            "-m", str(config.TEXT_MODEL),
+            "--embeddings", "-ngl", "99", "-fa", "on", "-np", "1",
             "-c", "2048", "-b", "2048", "-ub", "2048",
-            "--image-min-tokens", "1", "--image-max-tokens", "1120",
+            "--no-webui",
             "--host", str(self.sock),
         ]
+        if self.multimodal:
+            argv += [
+                "--mmproj", str(config.MMPROJ_MODEL),
+                "--image-min-tokens", "1", "--image-max-tokens", "1120",
+            ]
         with open(self.cfg.index_log, "wb") as log:
             self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         try:

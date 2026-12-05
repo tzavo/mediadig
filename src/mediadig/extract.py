@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -15,8 +16,8 @@ from rapidfuzz import fuzz
 
 from mediadig import config
 from mediadig.llama import doc_prompt
-from mediadig.ocr import Ocr
-from mediadig.sizing import fit_down, prepare_png
+from mediadig.ocr import MAX_SIDE as OCR_MAX_SIDE, Ocr
+from mediadig.sizing import fit_down, prepare_bmp, prepare_png
 from mediadig.textnorm import chunk_text, normalize
 
 # Accept PNGs with a bad CRC in an ancillary chunk (e.g. iCCP) and truncated files; other
@@ -25,6 +26,10 @@ ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 THUMB_SIZE = (96, 96)
 FFMPEG_TIMEOUT = 600
+FFMPEG_THREADS = max(1, (os.cpu_count() or 4) // 4)
+MAX_MEDIA_FRAMES = int(config.MAX_MEDIA_SECONDS / config.FRAME_STEP) + 5
+STATIC_FRAME_SIDE = 160
+STATIC_FRAME_MAX_DIFF = 6
 PDF_MAX_PAGES = 500
 PDF_MIN_PAGE_TEXT = 200
 PDF_RENDER_SIDE = 1400
@@ -71,12 +76,13 @@ def _to_rgb(img: Image.Image) -> Image.Image:
 
 def process_image(path: Path, ocr: Ocr) -> Result:
     with Image.open(path) as im:
-        im.seek(0)
-        img = _to_rgb(ImageOps.exif_transpose(im))
+        ImageOps.exif_transpose(im, in_place=True)
+        img = _to_rgb(im)
         if max(img.size) < 32:
             raise ExtractError("too small")
-        seg = Seg("image", text=ocr.text(img), png=prepare_png(img, config.IMAGE_BUDGET))
-        return [seg], make_thumb(img)
+        thumb_src = fit_down(img, (OCR_MAX_SIDE, OCR_MAX_SIDE), Image.Resampling.BICUBIC)
+        seg = Seg("image", text=ocr.text(thumb_src), png=prepare_bmp(img, config.IMAGE_BUDGET))
+        return [seg], make_thumb(thumb_src)
 
 
 # --- video and gif -------------------------------------------------------------
@@ -119,10 +125,22 @@ class ChildTracker:
 def probe_duration(path: Path, tracker: ChildTracker | None = None) -> float | None:
     tr = tracker or ChildTracker()
     try:
-        r = tr.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)], 60)
-        return float(r.stdout.decode().strip())
-    except (subprocess.TimeoutExpired, ValueError):
+        r = tr.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "format=duration:stream=duration", "-of", "csv=p=0", str(path)],
+            60,
+        )
+    except subprocess.TimeoutExpired:
         return None
+    for line in r.stdout.decode(errors="replace").splitlines():
+        for field in line.split(","):
+            try:
+                val = float(field.strip())
+                if val > 0:
+                    return val
+            except ValueError:
+                continue
+    return None
 
 
 @dataclass
@@ -136,9 +154,10 @@ class Frames:
 
 def _ffmpeg_frames(path: Path, out_dir: str, vf: str, extra: list[str], tracker: ChildTracker) -> list[Path]:
     # format=yuvj420p: GIFs decode to bgra, which the mjpeg encoder rejects otherwise.
-    argv = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-an", "-sn",
+    frame_cap = [] if "-frames:v" in extra else ["-frames:v", str(MAX_MEDIA_FRAMES)]
+    argv = ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(FFMPEG_THREADS), "-i", str(path), "-an", "-sn",
             "-vf", f"{vf},scale=1024:1024:force_original_aspect_ratio=decrease,format=yuvj420p",
-            *extra, "-q:v", "3", "-f", "image2", f"{out_dir}/%06d.jpg"]
+            *extra, *frame_cap, "-q:v", "3", "-f", "image2", f"{out_dir}/%06d.jpg"]
     try:
         r = tracker.run(argv, FFMPEG_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -176,12 +195,20 @@ def _ahash(img: Image.Image) -> int:
     return int.from_bytes(np.packbits(a > a.mean()).tobytes(), "big")
 
 
+def _frame_gray(img: Image.Image) -> np.ndarray:
+    return np.asarray(
+        img.convert("L").resize((STATIC_FRAME_SIDE, STATIC_FRAME_SIDE), Image.Resampling.BOX),
+        dtype=np.int16,
+    )
+
+
 def process_frames(fr: Frames, ocr: Ocr, cancel: threading.Event | None = None) -> Result:
     segs: list[Seg] = []
     thumb = None
     thumb_idx = round(0.1 * (len(fr.frames) - 1))
     last_hash = 0
     last_tn = ""
+    last_gray: np.ndarray | None = None
     for k, (t, f) in enumerate(fr.frames):
         if cancel is not None and cancel.is_set():
             raise ExtractError("index run stopping")
@@ -189,6 +216,9 @@ def process_frames(fr: Frames, ocr: Ocr, cancel: threading.Event | None = None) 
             img = im if im.mode == "RGB" else im.convert("RGB")
             if k == thumb_idx:
                 thumb = make_thumb(img)
+            gray = _frame_gray(img)
+            if k > 0 and last_gray is not None and int(np.abs(gray - last_gray).max()) <= STATIC_FRAME_MAX_DIFF:
+                continue
             text = ocr.text(img)
             tn = normalize(text)
             h = _ahash(img)
@@ -198,8 +228,8 @@ def process_frames(fr: Frames, ocr: Ocr, cancel: threading.Event | None = None) 
                 or (tn and fuzz.ratio(tn, last_tn) < TEXT_KEEP_RATIO)
             )
             if keep:
-                segs.append(Seg("frame", t=round(t, 2), text=text, png=prepare_png(img, config.FRAME_BUDGET)))
-                last_hash, last_tn = h, tn
+                segs.append(Seg("frame", t=round(t, 2), text=text, png=prepare_bmp(img, config.FRAME_BUDGET)))
+                last_hash, last_tn, last_gray = h, tn, gray
     return segs, thumb
 
 
@@ -226,8 +256,14 @@ def process_pdf(path: Path, ocr: Ocr, cancel: threading.Event | None = None) -> 
                 if len(text.strip()) >= PDF_MIN_PAGE_TEXT:
                     segs.extend(_chunks(path, text, page=i + 1))
                 else:
-                    scale = PDF_RENDER_SIDE / max(page.get_size())
-                    img = page.render(scale=scale).to_pil()
+                    max_side = max(page.get_size())
+                    if max_side <= 0:
+                        continue
+                    bm = page.render(scale=PDF_RENDER_SIDE / max_side)
+                    try:
+                        img = bm.to_pil()
+                    finally:
+                        bm.close()
                     if img.mode != "RGB":
                         img = img.convert("RGB")
                     segs.append(Seg("page_image", page=i + 1, text=ocr.text(img),

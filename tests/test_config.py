@@ -64,3 +64,25 @@ def test_is_watched_path(tmp_path: Path) -> None:
     hidden_dotted = root / ".hidden.2025"
     hidden_dotted.mkdir()
     assert not config.is_watched_path(hidden_dotted, roots)
+
+    # Deleting a dotted directory triggers reconcile, while temp file deletes and hidden dirs are ignored
+    assert config.is_watched_path(root / "deleted.2025", roots, is_deleted=True)
+    assert not config.is_watched_path(root / ".deleted_hidden", roots, is_deleted=True)
+    assert not config.is_watched_path(root / "save.tmp", roots, is_deleted=True)
+
+
+def test_frames_dir_prefers_tmpfs_and_falls_back(tmp_path: Path, monkeypatch) -> None:
+    cfg = config.load(roots=[str(tmp_path)], data_dir=str(tmp_path / "data"))
+    rt = tmp_path / "run"
+    rt.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+
+    class _Usage:
+        def __init__(self, free: int):
+            self.free = free
+
+    monkeypatch.setattr(config.shutil, "disk_usage", lambda _p: _Usage(config.MIN_TMPFS_FREE + 1))
+    assert str(cfg.frames_dir).startswith(str(rt))
+
+    monkeypatch.setattr(config.shutil, "disk_usage", lambda _p: _Usage(config.MIN_TMPFS_FREE - 1))
+    assert cfg.frames_dir == cfg.data_dir / "frames"

@@ -92,6 +92,12 @@ def test_embed_client_keepalive_and_reconnect(tmp_path: Path) -> None:
             assert not err
         assert connections == 2
         assert len(client._pool) == 1
+
+        # Multi-image batching handles BMP and PNG payloads in one request
+        vecs = client.embed_images([b"BMfakebmp", b"\x89PNGfakepng"], batch_size=4)
+        assert len(vecs) == 2
+        assert all(v.shape == (config.EMBED_DIM,) for v in vecs)
+        assert requests_seen == 15
     finally:
         client.close()
         assert len(client._pool) == 0

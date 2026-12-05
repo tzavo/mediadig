@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from mediadig import config, db, extract, indexer
-from mediadig.llama import EmbedServerDown
+from mediadig.llama import EmbedError, EmbedServerDown
 
 
 def _age(path: Path, seconds: float = 10.0) -> None:
@@ -86,6 +86,43 @@ def test_reconcile_moves_deletes_and_deferral(tmp_path: Path) -> None:
         con.close()
 
 
+def test_reconcile_preserves_missing_root_and_indexes_future_mtime(tmp_path: Path) -> None:
+    root_a = tmp_path / "mounted"
+    root_b = tmp_path / "unmounted"
+    root_a.mkdir()
+    root_b.mkdir()
+    fa = root_a / "a.txt"
+    fb = root_b / "b.txt"
+    fa.write_text("alpha")
+    fb.write_text("beta")
+    _age(fa)
+    _age(fb)
+
+    # File with a future timestamp (bad clock / ZIP skew) must NOT defer forever
+    future = root_a / "future.txt"
+    future.write_text("from tomorrow")
+    fut_ts = time.time() + 3600
+    os.utime(future, (fut_ts, fut_ts))
+
+    con = db.connect(tmp_path / "idx.sqlite")
+    try:
+        walked = indexer.walk((root_a, root_b))
+        ready, deferred, _ = indexer.reconcile(con, walked)
+        assert deferred == 0
+        assert str(future) in {e.path for e in ready}
+        for e in ready:
+            indexer.write_file(con, e, "ok", None, None, [extract.Seg("chunk", text="t")], [None])
+
+        # Unmount root_b: rows under root_b must be preserved, not deleted
+        walked_only_a = indexer.walk((root_a,))
+        _, _, deleted = indexer.reconcile(con, walked_only_a, missing_roots=(root_b,))
+        assert deleted == 0
+        paths = {r[0] for r in con.execute("SELECT path FROM files")}
+        assert str(fb) in paths
+    finally:
+        con.close()
+
+
 def test_staged_indexer_run_end_to_end_and_reentrant(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "roots"
     root.mkdir()
@@ -110,8 +147,9 @@ def test_staged_indexer_run_end_to_end_and_reentrant(tmp_path: Path, monkeypatch
             return v
 
     class FakeServer:
-        def __init__(self, cfg: config.Config):
+        def __init__(self, cfg: config.Config, multimodal: bool = True):
             self.cfg = cfg
+            self.multimodal = multimodal
 
         def __enter__(self) -> FakeClient:
             return FakeClient()
@@ -182,8 +220,8 @@ def test_media_prefetch_and_fatal_embed_cancellation(tmp_path: Path, monkeypatch
             return v
 
     class TrackingServer:
-        def __init__(self, cfg: config.Config):
-            pass
+        def __init__(self, cfg: config.Config, multimodal: bool = True):
+            self.multimodal = multimodal
 
         def __enter__(self) -> FailingClient:
             return FailingClient()
@@ -210,3 +248,114 @@ def test_media_prefetch_and_fatal_embed_cancellation(tmp_path: Path, monkeypatch
     assert exited is True
     assert signal.getsignal(signal.SIGTERM) is prev_handler
     assert not cfg.frames_dir.exists()
+
+
+def test_lazy_index_server_text_only_batching_and_error_isolation(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "roots"
+    root.mkdir()
+    for i in range(6):
+        p = root / f"doc_{i}.txt"
+        p.write_text("POISON_FILE" if i == 2 else f"clean document number {i}")
+        _age(p)
+
+    server_starts: list[bool] = []
+    batch_sizes: list[int] = []
+
+    class BatchClient:
+        def embed_texts(self, texts: list[str]) -> np.ndarray:
+            batch_sizes.append(len(texts))
+            if any("POISON_FILE" in t for t in texts):
+                raise EmbedError("bad text")
+            v = np.zeros((len(texts), config.EMBED_DIM), np.float32)
+            v[:, 0] = 1.0
+            return v
+
+    class TextOnlyServer:
+        def __init__(self, cfg: config.Config, multimodal: bool = True):
+            server_starts.append(multimodal)
+
+        def __enter__(self) -> BatchClient:
+            return BatchClient()
+
+        def __exit__(self, *exc) -> None:
+            pass
+
+    monkeypatch.setattr(indexer, "IndexServer", TextOnlyServer)
+    cfg = config.Config((root,), tmp_path / "data", tmp_path / "data" / "thumbs")
+    rc = indexer.run(cfg)
+    assert rc == config.EXIT_OK
+    # Text-only queue must boot IndexServer with multimodal=False (no --mmproj)
+    assert server_starts == [False]
+
+    con = db.connect(cfg.db, readonly=True)
+    try:
+        rows = dict(con.execute("SELECT path, status FROM files"))
+        assert rows[str(root / "doc_2.txt")] == "error"
+        for i in (0, 1, 3, 4, 5):
+            assert rows[str(root / f"doc_{i}.txt")] == "ok"
+    finally:
+        con.close()
+
+
+def test_lazy_index_server_skipped_when_all_files_fail(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "roots"
+    root.mkdir()
+    tiny = root / "tiny.png"
+    Image.new("RGB", (4, 4)).save(tiny)
+    _age(tiny)
+
+    booted = False
+
+    class NeverServer:
+        def __init__(self, cfg: config.Config, multimodal: bool = True):
+            nonlocal booted
+            booted = True
+
+    monkeypatch.setattr(indexer, "IndexServer", NeverServer)
+    cfg = config.Config((root,), tmp_path / "data", tmp_path / "data" / "thumbs")
+    assert indexer.run(cfg) == config.EXIT_OK
+    assert booted is False
+
+
+def test_process_frames_pixel_diff_skips_static_ocr_but_keeps_subtitle_changes(tmp_path: Path) -> None:
+    d = tmp_path / "frames"
+    d.mkdir()
+    base = np.full((240, 320, 3), 40, dtype=np.uint8)
+    f0, f1, f2 = d / "001.jpg", d / "002.jpg", d / "003.jpg"
+    Image.fromarray(base).save(f0, format="JPEG", quality=95)
+    Image.fromarray(base).save(f1, format="JPEG", quality=95)  # identical static frame
+    sub = base.copy()
+    sub[200:225, 60:260] = 245  # localized bright subtitle band on same background
+    Image.fromarray(sub).save(f2, format="JPEG", quality=95)
+
+    ocr_calls = 0
+
+    class CountingOcr:
+        def text(self, img: Image.Image) -> str:
+            nonlocal ocr_calls
+            ocr_calls += 1
+            return "subtitle line" if ocr_calls == 2 else ""
+
+    fr = extract.Frames(d, [(0.5, f0), (2.5, f1), (4.5, f2)])
+    segs, thumb = extract.process_frames(fr, CountingOcr())  # type: ignore[arg-type]
+    assert thumb is not None
+    # Frame 1 (static duplicate) skipped OCR completely; frame 2 (subtitle) triggered OCR and was kept
+    assert ocr_calls == 2
+    assert [s.t for s in segs] == [0.5, 4.5]
+
+
+def test_embed_image_group_retries_only_failing_chunk() -> None:
+    calls: list[list[bytes]] = []
+
+    class ChunkClient:
+        def embed_images(self, images: list[bytes], batch_size: int = 1) -> list[np.ndarray]:
+            calls.append(list(images))
+            if len(images) > 1 and b"bad" in images:
+                raise EmbedError("bad batch")
+            return [np.ones(config.EMBED_DIM, np.float32) for _ in images]
+
+    imgs = [b"a", b"b", b"c", b"bad"]
+    vecs = indexer._embed_image_group(ChunkClient(), imgs, batch_size=2)  # type: ignore[arg-type]
+    assert len(vecs) == 4
+    # Chunk 1 ([a, b]) ran once and was NOT re-run when chunk 2 ([c, bad]) failed and split
+    assert calls == [[b"a", b"b"], [b"c", b"bad"], [b"c"], [b"bad"]]

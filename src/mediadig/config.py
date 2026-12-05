@@ -42,29 +42,43 @@ DEFAULT_THUMBS_DIR = HOME / ".cache/mediadig/thumbs"
 LLAMA_SERVER = shutil.which("llama-server") or "/run/current-system/sw/bin/llama-server"
 
 
+MIN_TMPFS_FREE = 512 * 1024 * 1024  # require 512 MiB free on runtime_dir before using tmpfs frames
+_IGNORE_DELETE_EXTS = frozenset({".tmp", ".part", ".swp", ".swx", ".crdownload", ".bak"})
+
+
 def runtime_dir() -> Path:
     return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+
+
+def _data_tag(data_dir: Path) -> str | None:
+    if data_dir == DEFAULT_DATA_DIR:
+        return None
+    return hashlib.sha1(str(data_dir).encode()).hexdigest()[:12]
 
 
 def search_sock_for(data_dir: str | Path | None = None) -> Path:
     """Daemon search socket path; custom `--data-dir` gets an isolated socket."""
     if data_dir is None:
         return runtime_dir() / "mediadig/search.sock"
-    d = _expand(str(data_dir))
-    if d == DEFAULT_DATA_DIR:
+    tag = _data_tag(_expand(str(data_dir)))
+    if tag is None:
         return runtime_dir() / "mediadig/search.sock"
-    tag = hashlib.sha1(str(d).encode()).hexdigest()[:12]
     return runtime_dir() / f"mediadig/search-{tag}.sock"
 
 
-def is_watched_path(path: str | Path, roots: tuple[Path, ...]) -> bool:
+def is_watched_path(path: str | Path, roots: tuple[Path, ...], is_deleted: bool = False) -> bool:
     """True if a watchfiles event path can affect the index (matches indexer.walk rules)."""
     p_str = str(path)
     ext = os.path.splitext(p_str)[1].lower()
     is_known_ext = ext in EXT_KIND
-    is_dir = os.path.isdir(p_str)
-    if not is_known_ext and not is_dir and (ext != "" or os.path.isfile(p_str)):
-        return False
+    if is_deleted:
+        if not is_known_ext and ext in _IGNORE_DELETE_EXTS:
+            return False
+        is_dir = False
+    else:
+        is_dir = os.path.isdir(p_str)
+        if not is_known_ext and not is_dir and (ext != "" or os.path.isfile(p_str)):
+            return False
     for root in roots:
         r_str = str(root)
         if p_str == r_str:
@@ -92,6 +106,10 @@ class Config:
         return self.data_dir / "index.lock"
 
     @property
+    def serve_lock(self) -> Path:
+        return self.data_dir / "serve.lock"
+
+    @property
     def ocr_models(self) -> Path:
         return self.data_dir / "ocr-models"
 
@@ -101,7 +119,15 @@ class Config:
 
     @property
     def frames_dir(self) -> Path:
-        """Scratch space for sampled video frames; owned by the index run holding the lock."""
+        """Scratch space for sampled video frames; prefers runtime tmpfs when space allows."""
+        rt = runtime_dir()
+        try:
+            if rt.is_dir() and shutil.disk_usage(rt).free >= MIN_TMPFS_FREE:
+                tag = _data_tag(self.data_dir)
+                name = "frames" if tag is None else f"frames-{tag}"
+                return rt / "mediadig" / name
+        except OSError:
+            pass
         return self.data_dir / "frames"
 
     @property

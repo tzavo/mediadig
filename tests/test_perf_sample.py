@@ -76,7 +76,7 @@ def test_sample_indexing_and_search_performance(tmp_path: Path, monkeypatch) -> 
             return _unit_vec(str(len(png)))
 
     class BenchServer:
-        def __init__(self, cfg: config.Config):
+        def __init__(self, cfg: config.Config, multimodal: bool = True):
             pass
 
         def __enter__(self) -> BenchClient:
@@ -110,7 +110,7 @@ def test_sample_indexing_and_search_performance(tmp_path: Path, monkeypatch) -> 
     qv /= np.linalg.norm(qv)
     fake_embed = lambda _q: qv
 
-    queries = ["cat keyboard", "invoice summary", "vid dog", "prilis zlutoucky kun", "python sqlite vector"]
+    queries = ["cat keyboard", "invoice summary", "dog vid", "prilis zlutoucky kun", "python sqlite vector"]
     t2 = time.perf_counter()
     for q in queries:
         res = search.search(st, q, n=10, min_score=0.0, embed=fake_embed)
@@ -120,7 +120,7 @@ def test_sample_indexing_and_search_performance(tmp_path: Path, monkeypatch) -> 
     # Confirm actual matches come back for text/image queries
     assert len(search.search(st, "keyboard meme", n=5, min_score=0.0, embed=fake_embed)["results"]) > 0
     assert len(search.search(st, "prilis zlutoucky kun", n=5, min_score=0.0, embed=fake_embed)["results"]) > 0
-    assert len(search.search(st, "doc report", n=5, min_score=0.0, embed=fake_embed)["results"]) > 0
+    assert len(search.search(st, "report doc", n=5, min_score=0.0, embed=fake_embed)["results"]) > 0
 
     print(
         f"\n[sample-bench] 70 files (30 PNG, 30 TXT, 10 DOCX): "

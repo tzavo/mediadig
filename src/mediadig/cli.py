@@ -49,12 +49,28 @@ def _daemon_get(url: str, data_dir: str | None = None) -> dict:
 
 def cmd_search(args: argparse.Namespace) -> int:
     if args.local:
-        from mediadig.search import load_state, make_embedder, search
+        from mediadig.llama import EmbedError, EmbedServerDown
+        from mediadig.search import is_searchable_query, load_state, make_embedder, search
+        from mediadig.textnorm import parse_query
 
         cfg = config.load(data_dir=args.data_dir)
         embed = make_embedder(cfg.embed_sock)
         try:
-            res = search(load_state(cfg.db), args.query, args.n, args.min, embed)
+            # Probe query encoder first so word-only --local fallback skips loading all float16 vectors.
+            load_vecs = False
+            if is_searchable_query(args.query):
+                pq = parse_query(args.query)
+                try:
+                    embed(pq.text[:300])
+                    load_vecs = True
+                except (EmbedError, EmbedServerDown):
+                    load_vecs = False
+            st = load_state(cfg.db, load_vecs=load_vecs) if is_searchable_query(args.query) else None
+            res = (
+                search(st, args.query, args.n, args.min, embed if load_vecs else None)
+                if st is not None
+                else {"query": args.query, "semantic": False, "results": []}
+            )
         finally:
             embed.close()  # type: ignore[attr-defined]
     else:
