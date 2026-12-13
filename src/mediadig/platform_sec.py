@@ -27,10 +27,13 @@ def _validate_dacl_sids(
     allow_sids: list[str],
     user_sid: str,
     dacl_protected: bool,
+    *,
+    allowed_owners: set[str] | None = None,
 ) -> None:
     """Validate owner SID, DACL protection flag, and allowed trustee SIDs."""
-    if owner_sid != user_sid:
-        raise PermissionError(f"secret path owned by {owner_sid}, expected {user_sid}")
+    owners = allowed_owners if allowed_owners is not None else {user_sid}
+    if owner_sid not in owners:
+        raise PermissionError(f"secret path owned by {owner_sid}, expected {sorted(owners)}")
     if not dacl_protected:
         raise PermissionError("secret path DACL is not protected against inheritance")
     allowed = {user_sid, _SYSTEM_SID}
@@ -152,6 +155,7 @@ if _IS_WINDOWS:
     _SDDL_REVISION_1 = 1
     _TOKEN_QUERY = 0x0008
     _TOKEN_USER = 1
+    _TOKEN_OWNER = 4
     _SE_FILE_OBJECT = 1
     _OWNER_SECURITY_INFORMATION = 0x00000001
     _DACL_SECURITY_INFORMATION = 0x00000004
@@ -194,6 +198,9 @@ if _IS_WINDOWS:
 
     class _TOKEN_USER_STRUCT(ctypes.Structure):
         _fields_ = [("User", _SID_AND_ATTRIBUTES)]
+
+    class _TOKEN_OWNER_STRUCT(ctypes.Structure):
+        _fields_ = [("Owner", wintypes.LPVOID)]
 
     class _ACL_SIZE_INFORMATION(ctypes.Structure):
         _fields_ = [
@@ -303,7 +310,8 @@ if _IS_WINDOWS:
         finally:
             _kernel32.LocalFree(s_ptr)
 
-    def _current_user_sid() -> str:
+    def _current_token_sids() -> tuple[str, str]:
+        """Return (user_sid, default_owner_sid) from the current process token."""
         token = wintypes.HANDLE()
         if not _advapi32.OpenProcessToken(_kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -314,9 +322,23 @@ if _IS_WINDOWS:
             if not _advapi32.GetTokenInformation(token, _TOKEN_USER, buf, needed, ctypes.byref(needed)):
                 raise ctypes.WinError(ctypes.get_last_error())
             tu = ctypes.cast(buf, ctypes.POINTER(_TOKEN_USER_STRUCT)).contents
-            return _sid_to_str(tu.User.Sid)
+            user_sid = _sid_to_str(tu.User.Sid)
+
+            owner_sid = user_sid
+            needed_o = wintypes.DWORD(0)
+            _advapi32.GetTokenInformation(token, _TOKEN_OWNER, None, 0, ctypes.byref(needed_o))
+            if needed_o.value > 0:
+                buf_o = ctypes.create_string_buffer(needed_o.value)
+                if _advapi32.GetTokenInformation(token, _TOKEN_OWNER, buf_o, needed_o, ctypes.byref(needed_o)):
+                    to = ctypes.cast(buf_o, ctypes.POINTER(_TOKEN_OWNER_STRUCT)).contents
+                    if to.Owner:
+                        owner_sid = _sid_to_str(to.Owner)
+            return user_sid, owner_sid
         finally:
             _kernel32.CloseHandle(token)
+
+    def _current_user_sid() -> str:
+        return _current_token_sids()[0]
 
     def _build_strict_sd(user_sid: str) -> wintypes.LPVOID:
         sddl = _build_windows_sddl(user_sid)
@@ -378,7 +400,8 @@ if _IS_WINDOWS:
         path.parent.mkdir(parents=True, exist_ok=True)
         _assert_not_reparse(path.parent)
         _assert_not_reparse(path)
-        user_sid = _current_user_sid()
+        user_sid, token_owner_sid = _current_token_sids()
+        allowed_owners = {user_sid, token_owner_sid}
         p_sd = _build_strict_sd(user_sid)
         try:
             sa = _SECURITY_ATTRIBUTES(ctypes.sizeof(_SECURITY_ATTRIBUTES), p_sd, False)
@@ -407,10 +430,14 @@ if _IS_WINDOWS:
                 if not (fi.dwFileAttributes & _FILE_ATTRIBUTE_DIRECTORY):
                     raise PermissionError(f"not a directory: {path}")
                 owner_sid, allow_sids, dacl_protected = _inspect_handle_security(handle)
-                if owner_sid != user_sid:
-                    raise PermissionError(f"directory {path} owned by {owner_sid}, expected {user_sid}")
+                if owner_sid not in allowed_owners:
+                    raise PermissionError(
+                        f"directory {path} owned by {owner_sid}, expected {sorted(allowed_owners)}"
+                    )
                 try:
-                    _validate_dacl_sids(owner_sid, allow_sids, user_sid, dacl_protected)
+                    _validate_dacl_sids(
+                        owner_sid, allow_sids, user_sid, dacl_protected, allowed_owners=allowed_owners
+                    )
                 except PermissionError:
                     dacl_present = wintypes.BOOL(False)
                     dacl_defaulted = wintypes.BOOL(False)
@@ -431,7 +458,9 @@ if _IS_WINDOWS:
                     if rc != 0:
                         raise ctypes.WinError(rc)
                     owner_sid, allow_sids, dacl_protected = _inspect_handle_security(handle)
-                    _validate_dacl_sids(owner_sid, allow_sids, user_sid, dacl_protected)
+                    _validate_dacl_sids(
+                        owner_sid, allow_sids, user_sid, dacl_protected, allowed_owners=allowed_owners
+                    )
             finally:
                 _kernel32.CloseHandle(handle)
         finally:
@@ -493,7 +522,8 @@ if _IS_WINDOWS:
             _kernel32.LocalFree(p_sd)
 
     def _win_read_verified_secret(path: Path, max_bytes: int) -> bytes:
-        user_sid = _current_user_sid()
+        user_sid, token_owner_sid = _current_token_sids()
+        allowed_owners = {user_sid, token_owner_sid}
         handle = _kernel32.CreateFileW(
             str(path),
             _GENERIC_READ | _READ_CONTROL,
@@ -517,7 +547,9 @@ if _IS_WINDOWS:
             if file_size > max_bytes:
                 raise ValueError(f"secret file {path} exceeds {max_bytes} bytes")
             owner_sid, allow_sids, dacl_protected = _inspect_handle_security(handle)
-            _validate_dacl_sids(owner_sid, allow_sids, user_sid, dacl_protected)
+            _validate_dacl_sids(
+                owner_sid, allow_sids, user_sid, dacl_protected, allowed_owners=allowed_owners
+            )
             buf = ctypes.create_string_buffer(max_bytes + 1)
             chunks: list[bytes] = []
             total = 0

@@ -32,7 +32,7 @@ from mediadig.llama import QueryServer
 from mediadig.lock import FileLock
 from mediadig.search import State, load_state, make_embedder, search, search_similar
 
-DAEMON_VERSION = "1.1.0"
+DAEMON_VERSION = "1.1.1"
 WATCH_DEBOUNCE_MS = 3200
 ROOT_POLL_S = 5.0
 RELOAD_EVERY = 30.0

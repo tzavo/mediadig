@@ -39,8 +39,8 @@ def test_main_window_no_tray_fallback_theme_and_settings_patch(
     # Switch to Settings and verify compute dropdowns emit valid hardware.resolve_plan() specs.
     win.switch_workspace(2)
     qtbot.waitUntil(lambda: any(m == "GET" and p == "/v1/config" for m, p, _b in mock_daemon.requests), timeout=3000)
+    qtbot.waitUntil(lambda: "CUDA0 (RTX 4080)" in win.settings_view._hw_active_lbl.text(), timeout=3000)
     assert "{" not in win.settings_view._hw_active_lbl.text()
-    assert "CUDA0 (RTX 4080)" in win.settings_view._hw_active_lbl.text()
     assert win.settings_view._embed_dev_combo.findData("cuda:0") >= 0
     assert win.settings_view._ocr_dev_combo.findData("cuda") >= 0
     win.settings_view._embed_dev_combo.setCurrentIndex(win.settings_view._embed_dev_combo.findData("cuda:0"))

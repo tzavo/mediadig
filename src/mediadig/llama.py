@@ -43,6 +43,7 @@ _STALE_CONN_ERRORS = (
     http.client.BadStatusLine,
     BrokenPipeError,
     ConnectionResetError,
+    ConnectionAbortedError,
 )
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _LISTEN_PORT_RE = re.compile(r"(?:http://)?127\.0\.0\.1:(\d+)")

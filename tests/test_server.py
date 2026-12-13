@@ -52,6 +52,11 @@ def test_app_reload_skips_noop_and_detects_writes_and_replacement(tmp_path: Path
         assert totals["segments"] == 2
 
         # Replace DB file with a fresh inode -> detected and reloaded
+        # On Windows an open SQLite handle prevents unlinking the DB file.
+        import os
+
+        if os.name == "nt":
+            app._close_ver_con_locked()
         cfg.db.unlink()
         for suffix in ("-wal", "-shm"):
             cfg.db.with_name(cfg.db.name + suffix).unlink(missing_ok=True)

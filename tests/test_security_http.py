@@ -70,7 +70,10 @@ def _raw_http(port: int, method: str, path: str, headers: dict[str, str], body: 
             conn.putheader(k, v)
         if body or method in ("POST", "PUT", "PATCH"):
             conn.putheader("Content-Length", str(len(body)))
-        conn.endheaders(body)
+        try:
+            conn.endheaders(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
         resp = conn.getresponse()
         return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
     finally:

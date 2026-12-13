@@ -1,7 +1,7 @@
 [[plugin]]
 id = "tzavo/mediadig"
 name = "mediadig"
-version = "1.1.0"
+version = "1.1.1"
 author = "tzavo"
 license = "MIT"
 icon = "search"

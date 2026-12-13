@@ -37,7 +37,7 @@ def _populate_sample_corpus(root: Path, n_images: int = 30, n_txt: int = 30, n_d
     for i in range(n_txt):
         tag, body = topics[i % len(topics)]
         p = root / f"note_{i:03d}_{tag}.txt"
-        p.write_text(f"Document {i}: {body}.\n" + ("Additional context sentence. " * 20))
+        p.write_text(f"Document {i}: {body}.\n" + ("Additional context sentence. " * 20), encoding="utf-8")
         os.utime(p, (old, old))
 
     for i in range(n_docx):

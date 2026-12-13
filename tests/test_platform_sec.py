@@ -89,6 +89,17 @@ def test_windows_sddl_and_dacl_validation_rules() -> None:
     # Valid owner + protected DACL with user + SYSTEM.
     platform_sec._validate_dacl_sids(sid, [sid, "S-1-5-18"], sid, dacl_protected=True)
 
+    # Elevated Windows admin token default owner (BUILTIN\Administrators) allowed when in allowed_owners,
+    # while DACL trustees remain strictly limited to {user_sid, SYSTEM}.
+    admin_sid = "S-1-5-32-544"
+    platform_sec._validate_dacl_sids(
+        admin_sid, [sid, "S-1-5-18"], sid, dacl_protected=True, allowed_owners={sid, admin_sid}
+    )
+    with pytest.raises(PermissionError):
+        platform_sec._validate_dacl_sids(
+            admin_sid, [sid, admin_sid], sid, dacl_protected=True, allowed_owners={sid, admin_sid}
+        )
+
     # Foreign owner rejected.
     with pytest.raises(PermissionError):
         platform_sec._validate_dacl_sids("S-1-5-21-other", [sid], sid, dacl_protected=True)

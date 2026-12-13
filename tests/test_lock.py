@@ -38,11 +38,11 @@ def test_file_lock_basic_lifecycle_and_metadata(tmp_path: Path) -> None:
 def test_file_lock_cross_process_contention_and_sigkill_recovery(tmp_path: Path) -> None:
     lock_path = tmp_path / "index.lock"
     holder_code = (
-        "import sys, time; from pathlib import Path; "
+        "import os, sys, time; from pathlib import Path; "
         "from mediadig.lock import FileLock; "
         "lk = FileLock(Path(sys.argv[1])); "
         "assert lk.acquire({'owner': 'child'}); "
-        "print('LOCKED', flush=True); "
+        "print(f'LOCKED {os.getpid()}', flush=True); "
         "time.sleep(60)"
     )
     proc = subprocess.Popen(
@@ -51,10 +51,12 @@ def test_file_lock_cross_process_contention_and_sigkill_recovery(tmp_path: Path)
         stderr=subprocess.PIPE,
         text=True,
     )
+    child_pid = proc.pid
     try:
         assert proc.stdout is not None
         line = proc.stdout.readline().strip()
-        assert line == "LOCKED"
+        assert line.startswith("LOCKED ")
+        child_pid = int(line.split()[1])
 
         # Second process must not acquire and must NOT truncate lock file contents.
         contender = FileLock(lock_path)
@@ -64,11 +66,23 @@ def test_file_lock_cross_process_contention_and_sigkill_recovery(tmp_path: Path)
                 pass
         meta = json.loads(lock_path.read_text(encoding="utf-8"))
         assert meta["owner"] == "child"
-        assert meta["pid"] == proc.pid
+        assert meta["pid"] == child_pid
 
-        # Hard-kill holder; OS must release the lock immediately.
+        # Hard-kill holder (including venv trampoline child on Windows); OS must release lock.
         if os.name == "nt":
-            proc.kill()
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if child_pid != proc.pid:
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(child_pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
         else:
             proc.send_signal(signal.SIGKILL)
         proc.wait(timeout=5)
