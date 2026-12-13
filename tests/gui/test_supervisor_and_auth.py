@@ -141,10 +141,11 @@ def test_client_unwraps_structured_error_envelope(qtbot, mock_daemon) -> None:
 
 
 def test_supervisor_rejects_incompatible_protocol(qtbot, tmp_path: Path) -> None:
+    from mediadig import platform_sec
+
     sec_path = tmp_path / "run" / "daemon.json"
-    sec_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    sec_path.parent.chmod(0o700)
-    sec_path.write_text(
+    platform_sec.atomic_write_secret(
+        sec_path,
         json.dumps(
             {
                 "schema_version": 1,
@@ -160,10 +161,8 @@ def test_supervisor_rejects_incompatible_protocol(qtbot, tmp_path: Path) -> None
                 "started_mono_ns": 1,
                 "mode": "standalone",
             }
-        ),
-        encoding="utf-8",
+        ).encode("utf-8"),
     )
-    sec_path.chmod(0o600)
     client = DaemonClient()
     sup = DaemonSupervisor(
         client,
