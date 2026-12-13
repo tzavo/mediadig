@@ -76,7 +76,7 @@ def test_sample_indexing_and_search_performance(tmp_path: Path, monkeypatch) -> 
             return _unit_vec(str(len(png)))
 
     class BenchServer:
-        def __init__(self, cfg: config.Config, multimodal: bool = True):
+        def __init__(self, cfg: config.Config, multimodal: bool = True, **kw):
             pass
 
         def __enter__(self) -> BenchClient:
@@ -86,7 +86,7 @@ def test_sample_indexing_and_search_performance(tmp_path: Path, monkeypatch) -> 
             pass
 
     class BenchOcr:
-        def __init__(self, models_dir: Path):
+        def __init__(self, models_dir: Path, **kw):
             pass
 
         def text(self, img: Image.Image) -> str:
@@ -95,7 +95,7 @@ def test_sample_indexing_and_search_performance(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(indexer, "IndexServer", BenchServer)
     monkeypatch.setattr(indexer, "Ocr", BenchOcr)
 
-    cfg = config.Config((root,), data_dir, data_dir / "thumbs")
+    cfg = config.Config(paths=config.resolve_paths(data_dir=data_dir), roots=[root])
     t0 = time.perf_counter()
     rc = indexer.run(cfg)
     index_ms = (time.perf_counter() - t0) * 1000
@@ -117,7 +117,6 @@ def test_sample_indexing_and_search_performance(tmp_path: Path, monkeypatch) -> 
         assert res["semantic"] is True
     avg_search_ms = (time.perf_counter() - t2) * 1000 / len(queries)
 
-    # Confirm actual matches come back for text/image queries
     assert len(search.search(st, "keyboard meme", n=5, min_score=0.0, embed=fake_embed)["results"]) > 0
     assert len(search.search(st, "prilis zlutoucky kun", n=5, min_score=0.0, embed=fake_embed)["results"]) > 0
     assert len(search.search(st, "report doc", n=5, min_score=0.0, embed=fake_embed)["results"]) > 0

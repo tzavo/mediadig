@@ -1,11 +1,24 @@
 --!nonstrict
 -- mediadig launcher helpers shared by the /md provider and the global provider.
--- Queries the mediadig daemon over its UNIX socket with curl; the query reaches sh
--- as positional argument $1, so no shell ever parses it.
+-- Authenticates against the loopback mediadig daemon using daemon.json with POSIX
+-- shell tools only, keeping the bearer token out of process argv (/proc/<pid>/cmdline).
 
 local M = {}
 
-local SCRIPT = 'exec curl -sS --max-time 2.5 --unix-socket "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mediadig/search.sock" --get --data-urlencode "q=$1" --data-urlencode "n=$2" --data-urlencode "min=$3" http://mediadig/search'
+local SCRIPT = [=[
+f="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mediadig/daemon.json"
+if [ ! -e "$f" ]; then
+  f="${HOME}/.local/share/mediadig/run/daemon.json"
+fi
+[ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || exit 7
+port=$(sed -n 's/^[[:space:]]*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n1)
+tok=$(sed -n 's/^[[:space:]]*"token"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' "$f" | head -n1)
+[ -n "$port" ] && [ -n "$tok" ] || exit 7
+{ printf 'header = "Authorization: Bearer %s"\n' "$tok"; } | \
+  exec curl -sS --max-time 2.5 --noproxy '*' -K - --get \
+    --data-urlencode "q=$1" --data-urlencode "n=$2" --data-urlencode "min=$3" \
+    "http://127.0.0.1:${port}/v1/search"
+]=]
 
 -- Global rows stay below app name matches (>= 3000).
 local GLOBAL_SCORE_CAP = 2900
@@ -74,6 +87,13 @@ local function toRow(r, isGlobal, gen)
     return row
 end
 
+local function formatError(errObj)
+    if type(errObj) == "table" then
+        return tostring(errObj.message or errObj.code or "error")
+    end
+    return tostring(errObj)
+end
+
 -- deliver(rows) is called exactly once. Global mode delivers {} on every failure.
 function M.search(text, n, minScore, isGlobal, deliver)
     generation += 1
@@ -98,7 +118,7 @@ function M.search(text, n, minScore, isGlobal, deliver)
             return fail("mediadig error: " .. tostring(err or "bad response"))
         end
         if data.error ~= nil then
-            return fail("mediadig error: " .. tostring(data.error))
+            return fail("mediadig error: " .. formatError(data.error))
         end
         local results = if type(data.results) == "table" then data.results else {}
         if #results == 0 then

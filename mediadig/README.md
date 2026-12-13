@@ -12,8 +12,8 @@ Search local memes, images, videos, and documents by caption text or meaning fro
 
 ## Requirements
 
-- A running `mediadig serve` daemon listening on `${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mediadig/search.sock`
-- `curl` on `PATH` to query the daemon socket
+- A running `mediadig daemon` publishing `${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mediadig/daemon.json` (fallback `~/.local/share/mediadig/run/daemon.json`)
+- `curl` on `PATH` to query the loopback daemon over HTTP with bearer auth via stdin (`curl -K -`)
 - `mpv` on `PATH` to open matched videos at the matching timestamp
 - `xdg-open` on `PATH` to open images, GIFs, and documents
 
